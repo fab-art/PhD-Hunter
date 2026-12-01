@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: phd-hunter-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: feat/full-platform-vercel-render
+    buildCommand: pip install -r requirements-api.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
