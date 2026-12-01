@@ -46,6 +46,14 @@ def _clean(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+def _country_matches(selected: str, listing_country: str) -> bool:
+    selected = selected.strip().casefold()
+    listing_country = listing_country.strip().casefold()
+    code = COUNTRY_CODES.get(selected, selected.upper() if len(selected) == 2 else "")
+    country_name = COUNTRY_NAMES.get(code, "").casefold()
+    return selected in listing_country or (bool(code) and code.casefold() in listing_country) or (bool(country_name) and country_name in listing_country)
+
+
 def _apify_configured() -> bool:
     return bool(os.getenv("APIFY_API_TOKEN", "").strip())
 
@@ -154,6 +162,7 @@ COUNTRY_CODES = {
     "slovenia": "SI", "croatia": "HR", "luxembourg": "LU", "estonia": "EE",
     "latvia": "LV", "lithuania": "LT", "united kingdom": "GB", "uk": "GB",
 }
+COUNTRY_NAMES = {code: name.title() for name, code in COUNTRY_CODES.items()}
 
 
 async def _scrape_one(scraper: AcademicScraper, source: str, keywords: str, pages: int):
@@ -235,7 +244,7 @@ async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
     if countries:
         opportunities = [
             item for item in opportunities
-            if any(country in item["country"].casefold() for country in countries)
+            if any(_country_matches(country, item["country"]) for country in countries)
         ]
 
     seen: set[str] = set()
