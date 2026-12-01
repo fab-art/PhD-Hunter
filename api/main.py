@@ -162,7 +162,7 @@ COUNTRY_CODES = {
     "slovenia": "SI", "croatia": "HR", "luxembourg": "LU", "estonia": "EE",
     "latvia": "LV", "lithuania": "LT", "united kingdom": "GB", "uk": "GB",
 }
-COUNTRY_NAMES = {code: name.title() for name, code in COUNTRY_CODES.items()}
+COUNTRY_NAMES = {code: name.title() for name, code in COUNTRY_CODES.items() if name != "uk"}
 
 
 async def _scrape_one(scraper: AcademicScraper, source: str, keywords: str, pages: int):
