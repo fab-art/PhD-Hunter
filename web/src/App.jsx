@@ -21,7 +21,12 @@ const nav = [
   ["Application studio", FileText]
 ];
 
-function readSaved() {\n  try { return JSON.parse(localStorage.getItem("phd-hunter-saved") || "[]").map(normalizeOpportunity); }\n  catch { return []; }\n}\n\nfunction readProfile() {
+function readSaved() {
+  try { return JSON.parse(localStorage.getItem("phd-hunter-saved") || "[]").map(normalizeOpportunity); }
+  catch { return []; }
+}
+
+function readProfile() {
   try { return JSON.parse(localStorage.getItem("phd-hunter-profile") || "{}"); }
   catch { return {}; }
 }
@@ -41,7 +46,9 @@ export default function App() {
   const [engine, setEngine] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
 
-  const savedIds = new Set(saved.map((item) => item.id));\n  const statusCounts = getOpportunityCounts(saved);\n  const upcomingDeadlines = saved.filter((item) => isDeadlineUpcoming(item.deadline)).length;
+  const savedIds = new Set(saved.map((item) => item.id));
+  const statusCounts = getOpportunityCounts(saved);
+  const upcomingDeadlines = saved.filter((item) => isDeadlineUpcoming(item.deadline)).length;
   const matches = useMemo(() => results.map((item) => ({...item, match: explainMatch(profile, item)}))
     .sort((a,b) => b.match.score - a.match.score), [results, profile]);
 
