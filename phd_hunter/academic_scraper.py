@@ -1,121 +1,123 @@
 #!/usr/bin/env python3
-"""
-Academic scraper module for PhD positions
-Scrapes scholarshipdb.net and findaphd.com
-Part of the Integrated PhD Position Seeker
-"""
+"""Resilient HTML discovery adapters for public academic opportunity sources."""
 
 import asyncio
-from typing import List, Dict
+from typing import Dict, List
+from urllib.parse import quote
+
 import httpx
-from bs4 import BeautifulSoup as bs
-from rich import print as rprint
+from bs4 import BeautifulSoup
 
 
 class AcademicScraper:
-    """Scraper for academic sources"""
-    
     SOURCES = {
         "scholarshipdb": {
-            "query": "https://scholarshipdb.net/scholarships/Program-PhD?page={page}&q={fields}",
+            "url": "https://scholarshipdb.net/scholarships/Program-PhD",
             "selectors": {
                 "title": "h4 a",
                 "country": ".list-unstyled a.text-success",
                 "date": ".list-unstyled span.text-muted",
-                "link": ".list-unstyled h4 a"
+                "link": ".list-unstyled h4 a",
             },
-            "base_url": "https://scholarshipdb.net"
+            "base_url": "https://scholarshipdb.net",
         },
         "findaphd": {
-            "query": "https://www.findaphd.com/phds/?Keywords={fields}&PG={page}",
+            "url": "https://www.findaphd.com/phds/",
             "selectors": {
                 "title": ".phd-result__details h4 a",
                 "country": ".country-flag",
                 "date": ".phd-result__details .small",
-                "link": ".phd-result__details h4 a"
+                "link": ".phd-result__details h4 a",
             },
-            "base_url": "https://www.findaphd.com"
-        }
+            "base_url": "https://www.findaphd.com",
+        },
     }
-    
+    USER_AGENT = (
+        "Mozilla/5.0 (compatible; PhD-Hunter/1.0; academic opportunity discovery)"
+    )
+
+    async def _get_page(self, client: httpx.AsyncClient, url: str, params: dict):
+        last_error = None
+        for attempt in range(3):
+            try:
+                response = await client.get(url, params=params)
+                if response.status_code == 429 or response.status_code >= 500:
+                    response.raise_for_status()
+                response.raise_for_status()
+                return response
+            except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as exc:
+                last_error = exc
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                retryable = status is None or status == 429 or status >= 500
+                if not retryable or attempt == 2:
+                    break
+                retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After")
+                try:
+                    delay = min(float(retry_after), 4.0) if retry_after else 0.6 * (2 ** attempt)
+                except (TypeError, ValueError):
+                    delay = 0.6 * (2 ** attempt)
+                await asyncio.sleep(delay)
+        raise last_error or RuntimeError("Academic source request failed")
+
     async def scrape_source(self, source: str, keywords: str, max_pages: int = 5) -> List[Dict]:
-        """Scrape a specific academic source"""
-        positions = []
-        
         if source not in self.SOURCES:
-            return positions
-        
+            return []
         config = self.SOURCES[source]
-        fields = "%20".join([f'"{kw.strip()}"' for kw in keywords.split(",")])
-        
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
-        
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        query = " ".join(part.strip() for part in keywords.split(",") if part.strip())
+        positions: List[Dict] = []
+        timeout = httpx.Timeout(connect=8.0, read=18.0, write=8.0, pool=8.0)
+        limits = httpx.Limits(max_connections=4, max_keepalive_connections=2)
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            limits=limits,
+            headers={"User-Agent": self.USER_AGENT, "Accept-Language": "en-US,en;q=0.9"},
+            follow_redirects=True,
+        ) as client:
             for page in range(1, max_pages + 1):
                 try:
-                    url = config["query"].format(fields=fields, page=page)
-                    response = await client.get(url, headers=headers)
-                    
-                    if response.status_code != 200:
+                    response = await self._get_page(
+                        client, config["url"], {"Keywords" if source == "findaphd" else "q": query,
+                                                 "PG" if source == "findaphd" else "page": page}
+                    )
+                except (httpx.HTTPError, RuntimeError):
+                    # Keep results from successful pages; the API reports source-level partial failure.
+                    if not positions:
+                        raise
+                    break
+
+                soup = BeautifulSoup(response.text, "html.parser")
+                for anchor in soup.select(config["selectors"]["title"]):
+                    title = anchor.get_text(" ", strip=True)
+                    if not title:
                         continue
-                    
-                    soup = bs(response.text, "html.parser")
-                    
-                    # Extract positions
-                    titles = soup.select(config["selectors"]["title"])
-                    countries = soup.select(config["selectors"]["country"])
-                    dates = soup.select(config["selectors"]["date"])
-                    links = soup.select(config["selectors"]["link"])
-                    
-                    for i, title in enumerate(titles):
-                        try:
-                            country = countries[i].text.strip() if i < len(countries) else ""
-                            if source == "findaphd" and countries[i].get("title"):
-                                country = countries[i]["title"]
-                            
-                            date_text = dates[i].text.strip() if i < len(dates) else ""
-                            link_href = links[i].get("href", "") if i < len(links) else ""
-                            
-                            # Make absolute URL
-                            if link_href and not link_href.startswith("http"):
-                                link_href = config["base_url"] + link_href
-                            
-                            positions.append({
-                                "title": title.text.strip(),
-                                "country": country,
-                                "date": date_text,
-                                "link": link_href,
-                                "source": source
-                            })
-                            
-                        except Exception:
-                            continue
-                    
-                    # Small delay between pages
-                    await asyncio.sleep(1)
-                    
-                except Exception as e:
-                    rprint(f"[yellow]Error scraping page {page} from {source}: {e}[/yellow]")
-                    continue
-        
+                    href = anchor.get("href", "")
+                    link = href if href.startswith(("http://", "https://")) else config["base_url"] + href
+                    container = anchor
+                    for _ in range(4):
+                        if container.parent is None:
+                            break
+                        container = container.parent
+                    country_node = container.select_one(config["selectors"]["country"])
+                    date_node = container.select_one(config["selectors"]["date"])
+                    country = ""
+                    if country_node:
+                        country = country_node.get("title") or country_node.get_text(" ", strip=True)
+                    positions.append({
+                        "title": title,
+                        "country": country,
+                        "date": date_node.get_text(" ", strip=True) if date_node else "",
+                        "link": link,
+                        "source": source,
+                    })
+                if not soup.select(config["selectors"]["title"]):
+                    break
+                if page < max_pages:
+                    await asyncio.sleep(0.35)
         return positions
-    
+
     async def scrape_all_sources(self, keywords: str, max_pages: int = 5) -> List[Dict]:
-        """Scrape all academic sources concurrently"""
-        tasks = []
-        for source in self.SOURCES.keys():
-            task = asyncio.create_task(self.scrape_source(source, keywords, max_pages))
-            tasks.append(task)
-        
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        
-        all_positions = []
-        for result in results:
-            if isinstance(result, list):
-                all_positions.extend(result)
-            elif isinstance(result, Exception):
-                rprint(f"[yellow]Academic scraping error: {result}[/yellow]")
-        
-        return all_positions
+        results = await asyncio.gather(
+            *(self.scrape_source(source, keywords, max_pages) for source in self.SOURCES),
+            return_exceptions=True,
+        )
+        return [item for result in results if isinstance(result, list) for item in result]
