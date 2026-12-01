@@ -89,3 +89,10 @@ def test_apify_api_response_is_normalised(monkeypatch):
     assert results[0]["title"] == "PhD in Health Informatics"
     assert results[0]["url"] == "https://example.org/position"
     assert results[0]["source"] == "AcademicTransfer"
+
+def test_country_filter_matches_iso_codes_and_full_names():
+    assert main._country_matches("Germany", "DE")
+    assert main._country_matches("DE", "Germany")
+    assert main._country_matches("United Kingdom", "GB")
+    assert main._country_matches("GB", "United Kingdom")
+    assert not main._country_matches("Germany", "NL")
