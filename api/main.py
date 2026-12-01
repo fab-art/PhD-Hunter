@@ -7,6 +7,8 @@ import re
 import time
 from typing import Any
 
+import httpx
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -37,11 +39,87 @@ class SearchRequest(BaseModel):
     keywords: str = Field(min_length=2, max_length=300)
     countries: list[str] = Field(default_factory=list, max_length=20)
     max_pages: int = Field(default=2, ge=1, le=5)
-    sources: list[str] = Field(default_factory=lambda: ["scholarshipdb", "findaphd"])
+    sources: list[str] = Field(default_factory=lambda: ["apify_eu_jobs", "scholarshipdb", "findaphd"])
 
 
 def _clean(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def _apify_configured() -> bool:
+    return bool(os.getenv("APIFY_API_TOKEN", "").strip())
+
+
+def _build_apify_input(keywords: str, countries: list[str]) -> dict[str, Any]:
+    terms = [term.strip() for term in re.split(r"[,;]", keywords) if term.strip()]
+    codes = []
+    for country in countries:
+        value = country.strip()
+        code = value.upper() if len(value) == 2 and value.isalpha() else COUNTRY_CODES.get(value.casefold())
+        if code and code not in codes:
+            codes.append(code)
+    return {
+        "keywords": terms[:8] or [keywords.strip()],
+        "countries": codes,
+        "translateKeywords": True,
+        "euresKeywordScope": "title",
+        "academicOnly": True,
+        "maxResultsPerSource": 25,
+        "maxTotalResults": 100,
+        "enabledSources": [
+            "eures", "daad", "eurosciencejobs", "universitypositions",
+            "inomics", "academictransfer", "jobsacuk", "naturecareers", "cnrs",
+        ],
+        "postedWithinDays": 0,
+        "incrementalMode": False,
+        "proxyConfiguration": {"useApifyProxy": False},
+        "debug": False,
+    }
+
+
+def _normalise_apify_opportunity(item: dict[str, Any]) -> dict[str, Any]:
+    title = _clean(item.get("title")) or "Untitled opportunity"
+    url = _clean(item.get("applicationUrl") or item.get("url") or item.get("link"))
+    source = _clean(item.get("sourcePortal") or item.get("source")) or "Apify academic jobs"
+    return {
+        "id": _clean(item.get("id")) or url or hashlib.sha1(f"{title}:{source}".encode()).hexdigest(),
+        "title": title,
+        "country": _clean(item.get("country")) or "Location not specified",
+        "date": _clean(item.get("postedDate") or item.get("deadline")) or "Not specified",
+        "deadline": _clean(item.get("deadline")),
+        "postedDate": _clean(item.get("postedDate")),
+        "url": url,
+        "source": source,
+        "institution": _clean(item.get("institution")) or "Institution not listed",
+        "field": _clean(item.get("field")),
+        "fundingSource": _clean(item.get("fundingSource")),
+        "salaryInfo": _clean(item.get("salaryInfo")),
+        "salaryMonthlyEur": item.get("salaryMonthlyEur"),
+        "city": _clean(item.get("city")),
+        "jobType": _clean(item.get("jobType")),
+        "requiredDegree": _clean(item.get("requiredDegree")),
+        "workingLanguage": _clean(item.get("workingLanguage")),
+        "description": _clean(item.get("descriptionRaw")),
+        "scrapedAt": _clean(item.get("scrapedAt")),
+    }
+
+
+async def search_apify(keywords: str, countries: list[str]) -> list[dict[str, Any]]:
+    token = os.getenv("APIFY_API_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("APIFY_API_TOKEN is not configured")
+    timeout = httpx.Timeout(110.0, connect=10.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.post(
+            APIFY_ACTOR_URL,
+            params={"token": token, "timeout": 110},
+            json=_build_apify_input(keywords, countries),
+        )
+        response.raise_for_status()
+        data = response.json()
+    if not isinstance(data, list):
+        raise ValueError("Apify returned an unexpected dataset response")
+    return [_normalise_apify_opportunity(item) for item in data if isinstance(item, dict)]
 
 
 def _normalise(item: dict[str, Any]) -> dict[str, str]:
@@ -64,7 +142,17 @@ def _normalise(item: dict[str, Any]) -> dict[str, str]:
 _SEARCH_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 CACHE_TTL_SECONDS = 600
 CACHE_MAX_ENTRIES = 128
-SOURCE_TIMEOUT_SECONDS = 38
+SOURCE_TIMEOUT_SECONDS = 112
+APIFY_ACTOR_URL = "https://api.apify.com/v2/acts/scholarstack~eu-academic-research-jobs-aggregator/run-sync-get-dataset-items"
+COUNTRY_CODES = {
+    "germany": "DE", "netherlands": "NL", "france": "FR", "austria": "AT",
+    "switzerland": "CH", "belgium": "BE", "sweden": "SE", "denmark": "DK",
+    "finland": "FI", "norway": "NO", "italy": "IT", "spain": "ES",
+    "poland": "PL", "czech republic": "CZ", "hungary": "HU", "portugal": "PT",
+    "ireland": "IE", "greece": "GR", "romania": "RO", "slovakia": "SK",
+    "slovenia": "SI", "croatia": "HR", "luxembourg": "LU", "estonia": "EE",
+    "latvia": "LV", "lithuania": "LT", "united kingdom": "GB", "uk": "GB",
+}
 
 
 async def _scrape_one(scraper: AcademicScraper, source: str, keywords: str, pages: int):
@@ -88,10 +176,21 @@ async def api_root() -> dict[str, str]:
     return {"name": "PhD Hunter API", "docs": "/docs", "health": "/health"}
 
 
+@app.get("/api/sources")
+async def list_sources() -> dict[str, Any]:
+    return {
+        "sources": [
+            {"id": "apify_eu_jobs", "name": "EU Academic Jobs API", "type": "api", "configured": _apify_configured(), "portals": ["EURES", "DAAD", "EuroScienceJobs", "UniversityPositions", "INOMICS", "AcademicTransfer", "jobs.ac.uk", "Nature Careers", "CNRS"]},
+            {"id": "scholarshipdb", "name": "ScholarshipDB", "type": "public_web_source", "configured": True},
+            {"id": "findaphd", "name": "FindAPhD", "type": "public_web_source", "configured": True},
+        ]
+    }
+
+
 @app.post("/api/search")
 async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
     sources = list(dict.fromkeys(
-        source for source in payload.sources if source in AcademicScraper.SOURCES
+        source for source in payload.sources if source in AcademicScraper.SOURCES or source == "apify_eu_jobs"
     ))
     if not sources:
         raise HTTPException(status_code=422, detail="Select at least one supported academic source.")
@@ -99,7 +198,7 @@ async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
     keywords = _clean(payload.keywords)
     countries = sorted({country.strip().casefold() for country in payload.countries if country.strip()})
     cache_key = hashlib.sha256(
-        f"{keywords.casefold()}|{','.join(countries)}|{payload.max_pages}|{','.join(sources)}".encode()
+        f"{keywords.casefold()}|{','.join(countries)}|{payload.max_pages}|{','.join(sources)}|apify={_apify_configured()}".encode()
     ).hexdigest()
     now = time.monotonic()
     cached = _SEARCH_CACHE.get(cache_key)
@@ -107,10 +206,19 @@ async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
         return {**cached[1], "cached": True}
 
     scraper = AcademicScraper()
-    source_results = await asyncio.gather(
-        *(_scrape_one(scraper, source, keywords, payload.max_pages) for source in sources)
-    )
-    opportunities: list[dict[str, str]] = []
+    async def run_provider(source: str):
+        if source == "apify_eu_jobs":
+            if not _apify_configured():
+                return source, [], "apify_eu_jobs: APIFY_API_TOKEN is not configured"
+            try:
+                rows = await asyncio.wait_for(search_apify(keywords, payload.countries), timeout=SOURCE_TIMEOUT_SECONDS)
+                return source, rows, None
+            except Exception as exc:
+                return source, [], f"apify_eu_jobs: {type(exc).__name__}"
+        return await _scrape_one(scraper, source, keywords, payload.max_pages)
+
+    source_results = await asyncio.gather(*(run_provider(source) for source in sources))
+    opportunities: list[dict[str, Any]] = []
     warnings: list[str] = []
     successful_sources: list[str] = []
     for source, rows, error in source_results:
@@ -118,7 +226,10 @@ async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
             warnings.append(error)
             continue
         successful_sources.append(source)
-        opportunities.extend(_normalise(item) for item in rows)
+        if source == "apify_eu_jobs":
+            opportunities.extend(rows)
+        else:
+            opportunities.extend(_normalise(item) for item in rows)
 
     if countries:
         opportunities = [
@@ -141,6 +252,7 @@ async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
         "sources": successful_sources,
         "warnings": warnings,
         "cached": False,
+        "providerDetails": {"apify_eu_jobs": "configured" if _apify_configured() else "needs_api_token"},
     }
     if successful_sources:
         if len(_SEARCH_CACHE) >= CACHE_MAX_ENTRIES:
