@@ -28,4 +28,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-api.txt pytest
-      - run: pytest -q api/test_search.py
+      - run: pytest -q api/test_search.py api/test_apify_provider.py
