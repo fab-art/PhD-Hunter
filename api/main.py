@@ -76,7 +76,7 @@ def _build_apify_input(keywords: str, countries: list[str]) -> dict[str, Any]:
         "maxTotalResults": 100,
         "enabledSources": [
             "eures", "daad", "eurosciencejobs", "universitypositions",
-            "inomics", "academictransfer", "jobsacuk", "naturecareers", "cnrs",
+            "inomics", "academictransfer", "jobsacuk", "naturecareers", "cnrs", "euraxess",
         ],
         "postedWithinDays": 0,
         "incrementalMode": False,
@@ -190,7 +190,7 @@ async def api_root() -> dict[str, str]:
 async def list_sources() -> dict[str, Any]:
     return {
         "sources": [
-            {"id": "apify_eu_jobs", "name": "EU Academic Jobs API", "type": "api", "configured": _apify_configured(), "portals": ["EURES", "DAAD", "EuroScienceJobs", "UniversityPositions", "INOMICS", "AcademicTransfer", "jobs.ac.uk", "Nature Careers", "CNRS"]},
+            {"id": "apify_eu_jobs", "name": "EU Academic Jobs API", "type": "api", "configured": _apify_configured(), "portals": ["EURES", "DAAD", "EuroScienceJobs", "UniversityPositions", "INOMICS", "AcademicTransfer", "jobs.ac.uk", "Nature Careers", "CNRS", "EURAXESS"]},
             {"id": "scholarshipdb", "name": "ScholarshipDB", "type": "public_web_source", "configured": True},
             {"id": "findaphd", "name": "FindAPhD", "type": "public_web_source", "configured": True},
         ]
