@@ -6,6 +6,8 @@ import {
   Upload, UserRound, X
 } from "lucide-react";
 import { explainMatch } from "./matching.js";
+import { searchOpportunities } from "./search-client.js";
+import { getOpportunityCounts, isDeadlineUpcoming, normalizeOpportunity, updateOpportunity } from "./opportunity-tracking.js";
 
 const API_URL = (import.meta.env.VITE_API_URL || "https://phd-hunter-api.onrender.com").replace(/\/$/, "");
 const sample = [
@@ -19,6 +21,11 @@ const nav = [
   ["Application studio", FileText]
 ];
 
+function readSaved() {
+  try { return JSON.parse(localStorage.getItem("phd-hunter-saved") || "[]").map(normalizeOpportunity); }
+  catch { return []; }
+}
+
 function readProfile() {
   try { return JSON.parse(localStorage.getItem("phd-hunter-profile") || "{}"); }
   catch { return {}; }
@@ -29,7 +36,7 @@ export default function App() {
   const [query, setQuery] = useState("clinical research, precision medicine, digital health");
   const [country, setCountry] = useState("");
   const [results, setResults] = useState(sample);
-  const [saved, setSaved] = useState(() => JSON.parse(localStorage.getItem("phd-hunter-saved") || "[]"));
+  const [saved, setSaved] = useState(readSaved);
   const [profile, setProfile] = useState(readProfile);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("Demo data is shown. Run a search to retrieve live listings from academic sources.");
@@ -40,6 +47,8 @@ export default function App() {
   const [mobileNav, setMobileNav] = useState(false);
 
   const savedIds = new Set(saved.map((item) => item.id));
+  const statusCounts = getOpportunityCounts(saved);
+  const upcomingDeadlines = saved.filter((item) => isDeadlineUpcoming(item.deadline)).length;
   const matches = useMemo(() => results.map((item) => ({...item, match: explainMatch(profile, item)}))
     .sort((a,b) => b.match.score - a.match.score), [results, profile]);
 
@@ -50,28 +59,39 @@ export default function App() {
   }
 
   async function search() {
-    if (query.trim().length < 2) return;
+    if (query.trim().length < 2 || busy) return;
     setBusy(true);
-    setNotice("Searching academic sources. This can take up to two minutes.");
+    setNotice("Searching academic sources. The previous results remain available while we retry temporary failures.");
     try {
-      const response = await fetch(`${API_URL}/api/search`, {
-        method:"POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({keywords:query, countries:country ? country.split(",").map(x=>x.trim()) : [], max_pages:2})
+      const data = await searchOpportunities({
+        apiUrl: API_URL,
+        payload: {keywords:query.trim(), countries:country ? country.split(",").map(x=>x.trim()).filter(Boolean) : [], max_pages:2},
+        timeoutMs: 50000,
+        attempts: 2,
       });
-      if (!response.ok) throw new Error(`API returned ${response.status}`);
-      const data = await response.json();
       setResults(data.results);
-      setNotice(data.warnings?.length ? `Found ${data.total} opportunities. Some sources were unavailable.` : `Found ${data.total} opportunities across ${data.sources.join(" and ")}.`);
+      const warningText = data.warnings?.length ? ` Partial results: ${data.warnings.join("; ")}.` : "";
+      setNotice(`Found ${data.total} live opportunities from ${(data.sources || []).join(", ") || "available sources"}.${warningText}`);
     } catch (error) {
-      setNotice(`Live search is currently unavailable (${error.message}). Showing the sample opportunities instead.`);
-      setResults(sample);
+      setNotice(`Live search failed: ${error.message} Your previous results have been kept. Please retry shortly.`);
     } finally { setBusy(false); }
   }
 
-  function toggleSave(item) {
-    const next = savedIds.has(item.id) ? saved.filter((row)=>row.id!==item.id) : [...saved, item];
+  function persistSaved(next) {
     setSaved(next);
     localStorage.setItem("phd-hunter-saved", JSON.stringify(next));
+  }
+
+  function toggleSave(item) {
+    const exists = savedIds.has(item.id);
+    const next = exists
+      ? saved.filter((row)=>row.id!==item.id)
+      : [...saved, normalizeOpportunity(item)];
+    persistSaved(next);
+  }
+
+  function updateSaved(id, patch) {
+    persistSaved(updateOpportunity(saved, id, patch));
   }
 
   async function loadModel() {
@@ -125,13 +145,13 @@ export default function App() {
       <div className="page-content">
         {section==="Overview"&&<><div className="welcome-row"><div><div className="eyebrow">TUESDAY, DECEMBER 1, 2026</div><h1>Your next chapter starts here.</h1><p className="subhead">A clearer path from academic ambition to funded PhD opportunities.</p></div><button className="primary-btn" onClick={()=>setSection("Discover opportunities")}><Search size={16}/> Find opportunities</button></div>
           <div className="hero-card"><div className="hero-copy"><div className="hero-kicker"><Sparkles size={15}/> YOUR ACADEMIC JOURNEY</div><h2>Find the right research.<br/><i>Build the right application.</i></h2><p>Discover doctoral opportunities, understand your fit, and prepare every application with confidence.</p><button className="light-btn" onClick={()=>setSection("Academic profile")}>Complete your profile <ArrowUpRight size={15}/></button></div><div className="hero-art"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orb-center"><GraduationCap size={46}/></div><div className="float-card float-top"><Target size={16}/><span>Profile matching</span><b>Explainable</b></div><div className="float-card float-bottom"><BookOpen size={16}/><span>Application studio</span><b>AI-assisted</b></div></div></div>
-          <div className="stats-grid"><Stat icon={Search} label="Opportunities found" value={results.length.toString()} note="In current search" tone="blue"/><Stat icon={BriefcaseBusiness} label="Saved opportunities" value={saved.length.toString()} note="Your shortlist" tone="purple"/><Stat icon={Target} label="Profile readiness" value={profile.discipline?"In progress":"Not started"} note="Complete your profile" tone="green"/><Stat icon={Clock3} label="Upcoming deadlines" value="—" note="Deadline data not yet verified" tone="amber"/></div>
+          <div className="stats-grid"><Stat icon={Search} label="Opportunities found" value={results.length.toString()} note="In current search" tone="blue"/><Stat icon={BriefcaseBusiness} label="Saved opportunities" value={saved.length.toString()} note="Your shortlist" tone="purple"/><Stat icon={Target} label="Profile readiness" value={profile.discipline?"In progress":"Not started"} note="Complete your profile" tone="green"/><Stat icon={Clock3} label="Upcoming deadlines" value={upcomingDeadlines.toString()} note="Saved deadlines in the next 30 days" tone="amber"/></div>
           <div className="section-heading"><div><h3>Recommended opportunities</h3><p>Ranked using transparent keyword overlap with your profile.</p></div><button className="text-btn" onClick={()=>setSection("Discover opportunities")}>View all <ArrowUpRight size={15}/></button></div>
           <OpportunityList items={matches.slice(0,3)} savedIds={savedIds} onSave={toggleSave}/>
           <div className="notice"><CircleHelp size={17}/><span>{notice}</span></div>
         </>}
         {section==="Discover opportunities"&&<><PageTitle eyebrow="DISCOVERY" title="Find your research fit" description="Search academic sources and explore opportunities aligned with your interests."/><div className="search-panel"><label>Research keywords</label><div className="search-input"><Search size={18}/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&search()} placeholder="e.g. precision medicine, epidemiology"/><button className="primary-btn" onClick={search} disabled={busy}>{busy?<LoaderCircle className="spin" size={16}/>:<Search size={16}/>} Search</button></div><div className="filter-row"><div className="filter-field"><Filter size={15}/><input value={country} onChange={e=>setCountry(e.target.value)} placeholder="Country filters (comma separated)"/></div><span>Academic sources · Up to 2 pages per source</span></div></div><div className="section-heading results-heading"><div><h3>{results.length} opportunities</h3><p>{notice}</p></div><button className="secondary-btn" onClick={exportSaved}><ArrowDownToLine size={15}/> Export saved</button></div><OpportunityList items={matches} savedIds={savedIds} onSave={toggleSave}/></>}
-        {section==="My applications"&&<><PageTitle eyebrow="YOUR SHORTLIST" title="My applications" description="Keep track of the opportunities you want to pursue."/><div className="section-heading"><div><h3>{saved.length} saved opportunities</h3><p>Saved locally in this browser.</p></div><button className="secondary-btn" onClick={exportSaved}><ArrowDownToLine size={15}/> Export</button></div>{saved.length?<OpportunityList items={saved.map(item=>({...item,match:explainMatch(profile,item)}))} savedIds={savedIds} onSave={toggleSave}/>:<EmptyState title="Your shortlist is waiting" text="Save opportunities from Discovery to keep them here."/>}</>}
+        {section==="My applications"&&<><PageTitle eyebrow="YOUR SHORTLIST" title="My applications" description="Keep track of the opportunities you want to pursue."/><div className="section-heading"><div><h3>{saved.length} saved opportunities</h3><p>Saved locally in this browser.</p></div><button className="secondary-btn" onClick={exportSaved}><ArrowDownToLine size={15}/> Export</button></div>{saved.length?<><div className="tracker-summary">{Object.entries(statusCounts).filter(([,count])=>count>0).map(([status,count])=><span key={status}>{status}<b>{count}</b></span>)}</div><OpportunityList items={saved.map(item=>({...item,match:explainMatch(profile,item)}))} savedIds={savedIds} onSave={toggleSave} onUpdate={updateSaved} tracking/></>:<EmptyState title="Your shortlist is waiting" text="Save opportunities from Discovery to keep them here."/>}</>}
         {section==="Academic profile"&&<><PageTitle eyebrow="YOUR FOUNDATION" title="Academic profile" description="Add the context needed to assess relevance. Your profile stays in this browser unless you choose to export it."/><div className="form-card"><div className="form-grid">{[["discipline","Academic discipline","e.g. Pharmacy, Public Health"],["degree","Highest qualification","e.g. Bachelor of Pharmacy"],["researchInterests","Research interests","e.g. clinical research, NCDs, precision medicine"],["skills","Research and technical skills","e.g. data analysis, claims verification"],["experience","Relevant experience","Summarise roles and research experience"],["countries","Preferred countries","e.g. Canada, Germany, Netherlands"]].map(([key,label,placeholder])=><label className="form-field" key={key}>{label}{key==="experience"||key==="researchInterests"?<textarea rows="3" value={profile[key]||""} onChange={e=>updateProfile(key,e.target.value)} placeholder={placeholder}/>:<input value={profile[key]||""} onChange={e=>updateProfile(key,e.target.value)} placeholder={placeholder}/>}</label>)}</div><div className="form-footer"><span><Check size={15}/> Saved automatically to this browser</span><button className="primary-btn" onClick={()=>setSection("Discover opportunities")}>Explore matching PhDs <ArrowUpRight size={15}/></button></div></div></>}
         {section==="Application studio"&&<><PageTitle eyebrow="APPLICATION STUDIO" title="Make every word count" description="Use a small language model in your browser to improve your application documents without uploading them."/><div className="studio-grid"><div className="form-card editor-card"><div className="editor-head"><div><span className="eyebrow">DOCUMENT EDITOR</span><h3>Application draft</h3></div><select value={documentType} onChange={e=>setDocumentType(e.target.value)}><option>Academic CV summary</option><option>Motivation letter</option><option>Statement of purpose</option><option>Research statement</option><option>Supervisor email</option></select></div><textarea className="document-editor" value={document} onChange={e=>setDocument(e.target.value)} rows="14"/><div className="editor-actions"><button className="secondary-btn" onClick={()=>navigator.clipboard?.writeText(document)}><FileText size={15}/> Copy text</button><button className="primary-btn" onClick={generateDocument} disabled={busy||!engine}>{busy?<LoaderCircle className="spin" size={16}/>:<Sparkles size={16}/>} Improve draft locally</button></div></div><div className="model-card"><div className="model-icon"><Sparkles size={20}/></div><h3>On-device AI</h3><p>Load a compact language model using WebGPU. Model weights are downloaded to your browser and inference runs on your device.</p><div className="model-status"><span className={modelStatus==="Ready on this device"?"status-dot ready":"status-dot"}/>{modelStatus}</div><button className="primary-btn full" onClick={loadModel} disabled={!!engine}><Upload size={15}/> {engine?"Model ready":"Load local model"}</button><div className="privacy-note"><Check size={14}/> Documents are not sent to our server.</div><small>Requires a WebGPU-capable browser and several GB of available storage/memory. Review all AI-generated content for accuracy.</small></div></div><div className="notice"><CircleHelp size={17}/><span>{notice}</span></div></>}
       </div>
@@ -142,5 +162,5 @@ export default function App() {
 
 function Stat({icon:Icon,label,value,note,tone}){return <div className="stat-card"><div className={`stat-icon ${tone}`}><Icon size={18}/></div><div className="stat-label">{label}</div><div className="stat-value">{value}</div><div className="stat-note">{note}</div></div>}
 function PageTitle({eyebrow,title,description}){return <div className="page-title"><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div>}
-function OpportunityList({items,savedIds,onSave}){return <div className="opportunity-list">{items.map(item=><article className="opportunity-card" key={item.id}><div className="opportunity-symbol"><GraduationCap size={21}/></div><div className="opportunity-main"><div className="opportunity-meta"><span>{item.source}</span><span>·</span><span>{item.country}</span></div><h4>{item.title}</h4><p>{item.institution} <span>·</span> {item.date}</p>{item.match&&<div className="match-line"><div className="match-track"><span style={{width:`${item.match.score}%`}}/></div><span>{item.match.score}% relevance</span>{item.match.matchedTerms.length>0&&<small>Matched: {item.match.matchedTerms.slice(0,4).join(", ")}</small>}</div>}</div><div className="opportunity-actions"><button className={savedIds.has(item.id)?"save-btn saved":"save-btn"} onClick={()=>onSave(item)}>{savedIds.has(item.id)?<Check size={15}/>:<span>+</span>}{savedIds.has(item.id)?"Saved":"Save"}</button>{item.url&&<a className="open-link" href={item.url} target="_blank" rel="noreferrer" aria-label="Open opportunity"><ArrowUpRight size={17}/></a>}</div></article>)}</div>}
+function OpportunityList({items,savedIds,onSave,onUpdate,tracking=false}){return <div className="opportunity-list">{items.map(item=><article className="opportunity-card" key={item.id}><div className="opportunity-symbol"><GraduationCap size={21}/></div><div className="opportunity-main"><div className="opportunity-meta"><span>{item.source}</span><span>·</span><span>{item.country}</span></div><h4>{item.title}</h4><p>{item.institution} <span>·</span> {item.date}</p>{item.match&&<div className="match-line"><div className="match-track"><span style={{width:`${item.match.score}%`}}/></div><span>{item.match.score}% relevance</span>{item.match.matchedTerms.length>0&&<small>Matched: {item.match.matchedTerms.slice(0,4).join(", ")}</small>}</div>}{tracking&&<div className="tracking-fields"><label>Stage<select value={item.status||"Interested"} onChange={e=>onUpdate(item.id,{status:e.target.value})}>{["Interested","Preparing","Submitted","Interview","Offer","Rejected","Withdrawn"].map(status=><option key={status}>{status}</option>)}</select></label><label>Deadline<input type="date" value={item.deadline||""} onChange={e=>onUpdate(item.id,{deadline:e.target.value})}/></label><label>Next action<input value={item.nextAction||""} onChange={e=>onUpdate(item.id,{nextAction:e.target.value})} placeholder="e.g. Email supervisor"/></label><label>Notes<input value={item.notes||""} onChange={e=>onUpdate(item.id,{notes:e.target.value})} placeholder="Add application notes"/></label></div>}</div><div className="opportunity-actions"><button className={savedIds.has(item.id)?"save-btn saved":"save-btn"} onClick={()=>onSave(item)}>{savedIds.has(item.id)?<Check size={15}/>:<span>+</span>}{savedIds.has(item.id)?"Saved":"Save"}</button>{item.url&&<a className="open-link" href={item.url} target="_blank" rel="noreferrer" aria-label="Open opportunity"><ArrowUpRight size={17}/></a>}</div></article>)}</div>}
 function EmptyState({title,text}){return <div className="empty-state"><div><BriefcaseBusiness size={24}/></div><h3>{title}</h3><p>{text}</p></div>}
