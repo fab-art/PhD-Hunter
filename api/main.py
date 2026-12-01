@@ -13,7 +13,7 @@ class SearchRequest(BaseModel):
  sources:list[str]=Field(default_factory=lambda:["scholarshipdb","findaphd"],max_length=2)
  pages:int=Field(default=2,ge=1,le=5)
 SOURCES={"scholarshipdb":("https://scholarshipdb.net/scholarships/Program-PhD?page={page}&q={query}","h4 a"),"findaphd":("https://www.findaphd.com/phds/?Keywords={query}&PG={page}",".phd-result__details h4 a")}
-def clean(s): return re.sub(r"\\s+"," ",s or "").strip()
+def clean(s): return re.sub(r"\s+"," ",s or "").strip()
 async def scrape(client,source,keywords,pages):
  template,selector=SOURCES[source]; found=[]
  for page in range(1,pages+1):
