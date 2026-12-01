@@ -108,7 +108,7 @@ export default function App() {
   function exportSaved() {
     const blob = new Blob([JSON.stringify(saved, null, 2)], {type:"application/json"});
     const url = URL.createObjectURL(blob);
-    const anchor = Object.assign(document.createElement("a"), {href:url, download:"phd-hunter-saved-opportunities.json"});
+    const anchor = Object.assign(globalThis.document.createElement("a"), {href:url, download:"phd-hunter-saved-opportunities.json"});
     anchor.click(); URL.revokeObjectURL(url);
   }
 
