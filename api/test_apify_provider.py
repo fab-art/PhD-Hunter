@@ -46,6 +46,7 @@ def test_apify_input_is_bounded_and_only_uses_supported_country_codes():
     assert payload["academicOnly"] is True
     assert payload["maxResultsPerSource"] == 25
     assert payload["maxTotalResults"] == 100
+    assert "euraxess" in payload["enabledSources"]
 
 
 def test_apify_source_is_reported_as_unconfigured_without_secret(monkeypatch):
