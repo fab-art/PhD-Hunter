@@ -112,7 +112,8 @@ async def search_apify(keywords: str, countries: list[str]) -> list[dict[str, An
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(
             APIFY_ACTOR_URL,
-            params={"token": token, "timeout": 110},
+            params={"timeout": 110},
+            headers={"Authorization": f"Bearer {token}"},
             json=_build_apify_input(keywords, countries),
         )
         response.raise_for_status()
@@ -196,7 +197,7 @@ async def search_opportunities(payload: SearchRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="Select at least one supported academic source.")
 
     keywords = _clean(payload.keywords)
-    countries = sorted({country.strip().casefold() for country in payload.countries if country.strip()})
+    countries = sorted({(COUNTRY_CODES.get(country.strip().casefold()) or country.strip()).casefold() for country in payload.countries if country.strip()})
     cache_key = hashlib.sha256(
         f"{keywords.casefold()}|{','.join(countries)}|{payload.max_pages}|{','.join(sources)}|apify={_apify_configured()}".encode()
     ).hexdigest()
